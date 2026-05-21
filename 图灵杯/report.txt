@@ -1,0 +1,84 @@
+你的这套策略是一个典型的“单标的 alpha + 板块 beta + 交互融合”的高频截面预测框架，核心目标不是直接最大化收益，而是最大化未来 5 分钟收益的排序相关性（IC）。
+
+一、策略整体逻辑
+
+数据侧：把 A/B/C/D/E 五只股票按 Time 做严格对齐，E 是目标，A-D 是同板块解释变量。实现见 factor_model.py。
+特征侧：先分别构造每只股票的盘口与流量基础字段，再重点抽取 E 的 alpha、A-D 的 peer/sector beta、以及 E 与 sector 的融合特征。实现见 factor_model.py。
+训练侧：按天做 leave-one-day-out（每天轮流做验证集），每折用 LightGBM 回归，评估函数直接用 IC。实现见 factor_model.py。
+评估侧：用 OOF 预测做日度 IC、分时段 IC、分 regime IC，以及一个简化 pseudo-backtest 做信号 sanity check。实现见 backtest.py。
+工程入口：训练+回测串联在 main.py。
+二、采用的因子体系
+来自 factor_model.py，你现在是一个“紧凑 V1”，不是盲目堆因子。
+
+E 的 alpha 因子（微观结构状态）
+盘口状态：Spread、RelativeSpread、OBI、BookSlope、Liquidity、MicroPrice 偏离等
+订单/成交失衡：OrderVolImb、TradeVolImb、TradeAmtImb、OrderPressure
+时间序列动量/反转：RetMid、RetLast 多窗口
+波动率与滚动状态：RV_10/20/60/120，以及 Spread/OBI/TradeImb 的 rolling mean/z-score
+A-D 的 beta/peer 因子
+每个 peer 的 RetMid 多窗口
+peer 的 OBI、RelativeSpread、OrderVolImb、TradeVolImb
+Sector 聚合因子
+sector_mean_ret、sector_std_ret、sector_pos_ret_ratio
+sector_mean_obi、sector_mean_trade_vol_imb、sector_mean_order_vol_imb、sector_mean_rel_spread
+sector_buy_pressure_ratio
+Relative value 与融合因子
+E_minus_sector_ret、E_minus_sector_obi 等相对偏离
+catchup_signal（板块涨跌与 E 的差）
+sector_consensus_strength、sector_follow_score
+交互项：E_obi_x_sector_mean_ret_10 等
+三、模型与训练范式
+来自 factor_model.py 与 projectPrompt.txt。
+
+模型
+LightGBM 回归（objective 为 huber）
+正则化与子采样配置较稳健（leaf、feature_fraction、bagging、L1/L2）
+早停按 IC 监控，而不是只看 loss
+验证设计
+严格按 day 留一，不做随机切分，避免时间泄露
+rolling 特征只向后看，且在 session 内计算（避免午休跨段污染）
+对照实验
+alpha_only（只用 E）
+full_v1（alpha + peer + sector + fusion）
+四、回测与诊断口径
+来自 backtest.py。
+
+主评估口径
+full_period_ic：全体 OOF 的 Pearson 相关
+mean_daily_ic、daily_ic_std、ic_ir（mean/std）
+分层诊断
+按 time_bucket（09:30-10:00 等）算 IC
+按 regime 算 IC：
+spread_regime（高低价差）
+vol_regime（高低波动）
+consensus_regime（板块一致性强弱）
+liquidity_regime（高低流动性）
+pseudo-backtest 口径（重点是信号检查，不是实盘收益）
+每天按 prediction 分位数做 long/short 触发（默认 0.9/0.1）
+入场后跳过 horizon_steps=600（即 5 分钟）再看下一个信号，避免高度重叠
+统计 trade_count、hit_ratio、cumulative_pnl、max_drawdown
+另外比较 0.8/0.2、0.85/0.15、0.9/0.1 的阈值敏感性
+五、你当前结果的金融学解释
+结果文件见 training_summary_full_v1.json、backtest_summary_full_v1.json、feature_importance_full_v1.csv。
+
+预测力结论
+full_v1 的 mean IC 约 0.183，OOF IC 约 0.156，且显著高于 alpha_only（你之前结果约 0.114/0.059）
+说明 E 的短期收益不只是“个股噪声”，确实存在板块传导与相对价值可预测成分
+重要因子含义
+顶部因子是 E_RV_120、E_Spread1_mean_120、E_TradeVolImb_mean_120、sector_mean_ret_120、E_OBI_l1_mean_120
+这非常符合微结构理论：
+波动与价差是做市库存风险和信息不对称的代理变量
+订单流失衡反映短期压力与价格冲击方向
+sector 均值收益与 peer returns 反映同业共振/信息扩散
+时段效应
+10:00-11:00 IC 强，11:00-11:30 和尾盘偏弱甚至为负
+经济解释：中段更可能出现可持续的板块一致性，临近午休/收盘时微观流动性与撮合行为变化更大，噪声占比上升
+regime 效应
+strong consensus 通常优于 weak consensus
+这说明你的信号有“板块确认”属性：当同业方向一致时，E 的可预测延续更强
+pseudo-backtest 解释
+命中率和累计收益为正，说明信号方向性可用
+但回撤不小（max drawdown 约 -0.165），提示其更像 alpha 原料而非直接交易策略，需要执行层风控（仓位、过滤、成本建模）才能实盘化
+六、一句话 Summary
+这是一个以 E 为核心、吸收 A-D 板块信息的短周期预测框架：在工程上做到了无泄露的时序特征与按天验证，在统计上实现了稳定正 IC，在经济上体现了“订单流失衡 + 流动性状态 + 板块共振”三类机制共同驱动；当前瓶颈主要是弱时段与回撤控制，而不是“没有信号”。
+

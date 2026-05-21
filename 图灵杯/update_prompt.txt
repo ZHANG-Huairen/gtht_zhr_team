@@ -1,0 +1,558 @@
+{\rtf1\ansi\ansicpg936\cocoartf2868
+\cocoatextscaling0\cocoaplatform0{\fonttbl\f0\fswiss\fcharset0 Helvetica;}
+{\colortbl;\red255\green255\blue255;}
+{\*\expandedcolortbl;;}
+\paperw11900\paperh16840\margl1440\margr1440\vieww11520\viewh8400\viewkind0
+\pard\tx720\tx1440\tx2160\tx2880\tx3600\tx4320\tx5040\tx5760\tx6480\tx7200\tx7920\tx8640\pardirnatural\partightenfactor0
+
+\f0\fs24 \cf0 # ============================================================\
+# full_v1 upgrade spec: align temporal features with 5-min target\
+# Prediction target:\
+#   Predict stock E's future 5-minute return.\
+#   Since 1 bar = 500ms, 5 minutes = 600 bars.\
+#   Therefore the current max lag/window = 120 bars (60s) is too short.\
+#   We should expand manual temporal features to include medium/long horizons\
+#   and optionally add a tiny sequence encoder as an auxiliary feature generator.\
+# ============================================================\
+\
+\
+# ============================================================\
+# PART 0. LABEL DEFINITION\
+# ============================================================\
+# Keep the target as:\
+#   y_t = future return of E over next 600 bars\
+# Suggested forms:\
+#   y_t = mid_E[t+600] / mid_E[t] - 1\
+# or\
+#   y_t = log(mid_E[t+600]) - log(mid_E[t])\
+#\
+# All features must use information available at or before time t only.\
+# No future leakage in any rolling window.\
+\
+\
+# ============================================================\
+# PART 1. GLOBAL WINDOW CONFIG\
+# ============================================================\
+# Replace the old short-only window set:\
+#   [2, 10, 20, 60, 120]\
+#\
+# With the new multi-horizon set:\
+#   WINDOWS = [2, 10, 20, 60, 120, 240, 360, 600]\
+#\
+# Interpretation:\
+#   2    = 1s\
+#   10   = 5s\
+#   20   = 10s\
+#   60   = 30s\
+#   120  = 60s\
+#   240  = 120s\
+#   360  = 180s\
+#   600  = 300s = 5min\
+#\
+# Principle:\
+#   - short windows capture microstructure impulse\
+#   - medium windows capture propagation / catch-up\
+#   - long windows capture regime and state matching the 5-min target\
+\
+\
+# ============================================================\
+# PART 2. KEEP ALL EXISTING full_v1 FACTORS\
+# ============================================================\
+# Keep all existing manual features unchanged.\
+# Existing features already include:\
+#\
+# E own momentum:\
+#   E_RetLast_2\
+#   E_RetLast_10\
+#   E_RetLast_20\
+#   E_RetLast_60\
+#   E_RetLast_120\
+#\
+# E own volatility:\
+#   E_RV_10\
+#   E_RV_20\
+#   E_RV_60\
+#   E_RV_120\
+#\
+# E rolling state:\
+#   E_Spread1_mean_20, E_Spread1_mean_60, E_Spread1_mean_120\
+#   E_Spread1_z_20,    E_Spread1_z_60,    E_Spread1_z_120\
+#   E_OBI_l1_mean_20,  E_OBI_l1_mean_60,  E_OBI_l1_mean_120\
+#   E_OBI_l1_z_20,     E_OBI_l1_z_60,     E_OBI_l1_z_120\
+#   E_TradeVolImb_mean_20, E_TradeVolImb_mean_60, E_TradeVolImb_mean_120\
+#   E_TradeVolImb_z_20,    E_TradeVolImb_z_60,    E_TradeVolImb_z_120\
+#\
+# Peer momentum:\
+#   A_RetMid_2, A_RetMid_10, A_RetMid_20, A_RetMid_60, A_RetMid_120\
+#   B_RetMid_2, B_RetMid_10, B_RetMid_20, B_RetMid_60, B_RetMid_120\
+#   C_RetMid_2, C_RetMid_10, C_RetMid_20, C_RetMid_60, C_RetMid_120\
+#   D_RetMid_2, D_RetMid_10, D_RetMid_20, D_RetMid_60, D_RetMid_120\
+#\
+# Sector history:\
+#   sector_mean_ret_2, sector_mean_ret_10, sector_mean_ret_20, sector_mean_ret_60, sector_mean_ret_120\
+#   sector_std_ret_10, sector_std_ret_20, sector_std_ret_60\
+#   sector_pos_ret_ratio_10, sector_pos_ret_ratio_20, sector_pos_ret_ratio_60\
+#\
+# Relative / catch-up:\
+#   E_minus_sector_ret_2\
+#   E_minus_sector_ret_10\
+#   E_minus_sector_ret_20\
+#   E_minus_sector_ret_60\
+#   catchup_signal_10\
+#   catchup_signal_20\
+#   catchup_signal_60\
+#   sector_consensus_strength_10\
+#   sector_consensus_strength_20\
+#   sector_follow_score_10\
+#   sector_follow_score_20\
+#\
+# DO NOT delete these. Extend them.\
+\
+\
+# ============================================================\
+# PART 3. ADD LONGER-HORIZON MANUAL TEMPORAL FEATURES\
+# ============================================================\
+\
+# ----------------------------\
+# 3.1 E own momentum: extend horizon ladder\
+# ----------------------------\
+# Add:\
+#   E_RetLast_240\
+#   E_RetLast_360\
+#   E_RetLast_600\
+#\
+# Optional implementation note:\
+#   E_RetLast_k = mid_E[t] / mid_E[t-k] - 1\
+# or log return version if current codebase uses log returns.\
+\
+\
+# ----------------------------\
+# 3.2 E own volatility: extend horizon ladder\
+# ----------------------------\
+# Add:\
+#   E_RV_240\
+#   E_RV_360\
+#   E_RV_600\
+#\
+# Suggested realized vol definition:\
+#   rolling std / sqrt-sum of 1-bar mid returns over past k bars\
+# Keep consistent with existing E_RV_* implementation.\
+\
+\
+# ----------------------------\
+# 3.3 E rolling state: extend mean/z windows\
+# ----------------------------\
+# For each of:\
+#   E_Spread1\
+#   E_OBI_l1\
+#   E_TradeVolImb\
+#\
+# Add:\
+#   *_mean_240\
+#   *_mean_360\
+#   *_mean_600\
+#   *_z_240\
+#   *_z_360\
+#   *_z_600\
+#\
+# Concretely add:\
+#   E_Spread1_mean_240, E_Spread1_mean_360, E_Spread1_mean_600\
+#   E_Spread1_z_240,    E_Spread1_z_360,    E_Spread1_z_600\
+#\
+#   E_OBI_l1_mean_240,  E_OBI_l1_mean_360,  E_OBI_l1_mean_600\
+#   E_OBI_l1_z_240,     E_OBI_l1_z_360,     E_OBI_l1_z_600\
+#\
+#   E_TradeVolImb_mean_240, E_TradeVolImb_mean_360, E_TradeVolImb_mean_600\
+#   E_TradeVolImb_z_240,    E_TradeVolImb_z_360,    E_TradeVolImb_z_600\
+\
+\
+# ============================================================\
+# PART 4. ADD NEW MANUAL FEATURES: SLOPE / PERSISTENCE / REGIME\
+# ============================================================\
+\
+# ----------------------------\
+# 4.1 E momentum shape features\
+# ----------------------------\
+# Add the following new features:\
+#   E_ret_slope_20_120\
+#   E_ret_slope_60_600\
+#   E_ret_accel_10_60\
+#   E_ret_sign_consistency_20_60_120\
+#   E_ret_trend_monotonicity_20_60_120_240\
+#\
+# Definitions:\
+#   E_ret_slope_20_120:\
+#       normalized difference between medium-horizon and short-horizon return\
+#       example: (E_RetLast_120 - E_RetLast_20) / 100\
+#       exact normalization can be simplified; consistency matters more than formula complexity\
+#\
+#   E_ret_slope_60_600:\
+#       compare 30s vs 5min momentum state\
+#\
+#   E_ret_accel_10_60:\
+#       recent momentum strengthening/weakening\
+#       example: E_RetLast_10 - E_RetLast_60\
+#\
+#   E_ret_sign_consistency_20_60_120:\
+#       fraction of horizons among \{20,60,120\} sharing the same sign\
+#       example range [0,1]\
+#\
+#   E_ret_trend_monotonicity_20_60_120_240:\
+#       whether return ladder is increasingly trending in one direction\
+#       can be implemented as number of monotonic inequalities satisfied\
+\
+\
+# ----------------------------\
+# 4.2 E volatility regime features\
+# ----------------------------\
+# Add:\
+#   E_RV_ratio_20_120\
+#   E_RV_ratio_60_600\
+#   E_RV_change_20_120\
+#\
+# Definitions:\
+#   E_RV_ratio_20_120 = E_RV_20 / (E_RV_120 + eps)\
+#   E_RV_ratio_60_600 = E_RV_60 / (E_RV_600 + eps)\
+#   E_RV_change_20_120 = E_RV_20 - E_RV_120\
+#\
+# Goal:\
+#   tell the model whether current noise is elevated or compressed relative to\
+#   the longer state that better matches the 5-min horizon\
+\
+\
+# ----------------------------\
+# 4.3 E microstructure persistence features: OBI / TradeVolImb / Spread\
+# ----------------------------\
+# For E_OBI_l1 add:\
+#   E_OBI_l1_slope_20\
+#   E_OBI_l1_slope_60\
+#   E_OBI_l1_persist_pos_20\
+#   E_OBI_l1_persist_neg_20\
+#   E_OBI_l1_flipcount_20\
+#   E_OBI_l1_extreme_dwell_20\
+#   E_OBI_l1_extreme_dwell_60\
+#\
+# Suggested definitions:\
+#   E_OBI_l1_slope_k:\
+#       slope of OBI over past k bars\
+#       use simple linear regression slope or last-minus-first divided by k\
+#\
+#   E_OBI_l1_persist_pos_20:\
+#       fraction of past 20 bars where OBI > 0\
+#\
+#   E_OBI_l1_persist_neg_20:\
+#       fraction of past 20 bars where OBI < 0\
+#\
+#   E_OBI_l1_flipcount_20:\
+#       number of sign changes of OBI in past 20 bars\
+#\
+#   E_OBI_l1_extreme_dwell_20:\
+#       fraction of past 20 bars where |OBI_z_short| exceeds threshold\
+#       or simpler: fraction where |OBI| > rolling percentile threshold\
+#\
+# Same pattern for E_TradeVolImb:\
+#   E_TradeVolImb_slope_20\
+#   E_TradeVolImb_slope_60\
+#   E_TradeVolImb_persist_20\
+#   E_TradeVolImb_flipcount_20\
+#   E_TradeVolImb_extreme_dwell_20\
+#\
+# Suggested definition:\
+#   E_TradeVolImb_persist_20 = fraction of bars with TradeVolImb > 0\
+#   or use sign-aligned persistence if current sign is important\
+#\
+# For E_Spread1 add:\
+#   E_Spread1_slope_20\
+#   E_Spread1_slope_60\
+#   E_Spread1_compression_20\
+#   E_Spread1_expansion_20\
+#   E_Spread1_rank_120\
+#\
+# Suggested definitions:\
+#   E_Spread1_compression_20:\
+#       fraction of recent bars where spread is decreasing\
+#\
+#   E_Spread1_expansion_20:\
+#       fraction of recent bars where spread is increasing\
+#\
+#   E_Spread1_rank_120:\
+#       percentile rank of current spread within past 120 bars\
+\
+\
+# ============================================================\
+# PART 5. EXTEND PEER / SECTOR TEMPORAL FEATURES\
+# ============================================================\
+\
+# ----------------------------\
+# 5.1 Extend peer momentum windows\
+# ----------------------------\
+# For A/B/C/D add:\
+#   A_RetMid_240, A_RetMid_360, A_RetMid_600\
+#   B_RetMid_240, B_RetMid_360, B_RetMid_600\
+#   C_RetMid_240, C_RetMid_360, C_RetMid_600\
+#   D_RetMid_240, D_RetMid_360, D_RetMid_600\
+\
+\
+# ----------------------------\
+# 5.2 Extend sector history\
+# ----------------------------\
+# Add:\
+#   sector_mean_ret_240\
+#   sector_mean_ret_360\
+#   sector_mean_ret_600\
+#   sector_std_ret_120\
+#   sector_std_ret_240\
+#   sector_std_ret_600\
+#   sector_pos_ret_ratio_120\
+#   sector_pos_ret_ratio_240\
+#   sector_pos_ret_ratio_600\
+#\
+# Also extend:\
+#   sector_consensus_strength_60\
+#   sector_consensus_strength_120\
+#   sector_consensus_strength_240\
+#\
+# Suggested meaning:\
+#   consensus_strength = absolute mean return / (dispersion + eps)\
+# or any existing implementation-consistent variant\
+\
+\
+# ----------------------------\
+# 5.3 Extend E vs sector relative timing\
+# ----------------------------\
+# Add:\
+#   E_minus_sector_ret_120\
+#   E_minus_sector_ret_240\
+#   E_minus_sector_ret_600\
+#   catchup_signal_120\
+#   catchup_signal_240\
+#   catchup_signal_600\
+#   sector_follow_score_60\
+#   sector_follow_score_120\
+#\
+# Suggested meaning:\
+#   E_minus_sector_ret_k = E_RetLast_k - sector_mean_ret_k\
+#\
+#   catchup_signal_k:\
+#       detect whether E lagged sector earlier and is now catching up\
+#       simple implementation is acceptable, e.g.:\
+#       sign(sector_mean_ret_k) * (-E_minus_sector_ret_k)\
+#\
+#   sector_follow_score_k:\
+#       score whether E recent direction agrees with sector direction\
+#       example:\
+#       sign(E_RetLast_k) == sign(sector_mean_ret_k)\
+#       or product form:\
+#       E_RetLast_k * sector_mean_ret_k\
+\
+\
+# ============================================================\
+# PART 6. ADD REGIME FEATURES FOR 5-MIN TARGET MATCHING\
+# ============================================================\
+\
+# Add:\
+#   E_chop_ratio_60\
+#   E_chop_ratio_120\
+#   sector_chop_ratio_60\
+#   sector_chop_ratio_120\
+#   E_shock_flag_10\
+#   E_shock_flag_20\
+#   E_post_shock_drift_20\
+#   E_post_shock_reversal_score_20\
+#\
+# Suggested definitions:\
+#   E_chop_ratio_k:\
+#       realized vol divided by absolute net move over the same window\
+#       high value means noisy/choppy, low value means directional/trending\
+#\
+#   sector_chop_ratio_k:\
+#       same idea on sector aggregate\
+#\
+#   E_shock_flag_10 / 20:\
+#       indicator that recent return or spread/imbalance move exceeds threshold\
+#\
+#   E_post_shock_drift_20:\
+#       forward-looking not allowed; use current state descriptor only\
+#       instead compute whether post-shock bars so far have continued in same sign\
+#       on historical side\
+#\
+#   E_post_shock_reversal_score_20:\
+#       measure if shock was followed by opposite micro move in the past 20 bars\
+#\
+# If implementation complexity gets high, keep:\
+#   E_chop_ratio_60\
+#   E_chop_ratio_120\
+#   sector_chop_ratio_60\
+#   sector_chop_ratio_120\
+# first, and deprioritize the shock block.\
+\
+\
+# ============================================================\
+# PART 7. TINY SEQUENCE MODEL (AUXILIARY ONLY, NOT MAIN MODEL)\
+# ============================================================\
+# Purpose:\
+#   Keep full_v1 / LightGBM as the main predictor.\
+#   Add a tiny learned temporal embedding to supplement manual features.\
+#   This is NOT the old heavy dual architecture.\
+#   This is only a small sequence encoder that outputs a few latent columns.\
+\
+# ----------------------------\
+# 7.1 Input features for tiny sequence model\
+# ----------------------------\
+# Build a short sequence tensor for stock E using only a small set of raw/basic features:\
+#\
+# E sequence inputs per bar:\
+#   E_mid_ret_1\
+#   E_spread1\
+#   E_OBI_l1\
+#   E_TradeVolImb\
+#   E_signed_trade_flow      # if available\
+#   E_depth_imbalance        # if available\
+#\
+# Build a short sector summary sequence (do NOT use full heavy per-stock sector encoder):\
+#\
+# sector sequence inputs per bar:\
+#   sector_mean_ret_1\
+#   sector_dispersion_1\
+#   sector_pos_ret_ratio_short\
+#   sector_mean_OBI\
+#   sector_mean_TradeVolImb\
+#\
+# If some inputs are unavailable, use the subset that exists.\
+# Keep the input small and stable.\
+\
+\
+# ----------------------------\
+# 7.2 Sequence lookback length\
+# ----------------------------\
+# Use only short windows for the neural encoder:\
+#   LOOKBACK_SEQ = 60 or 120 bars\
+#\
+# Recommended:\
+#   primary = 120 bars (60 seconds)\
+#   optional secondary = 60 bars (30 seconds)\
+#\
+# Do NOT use 240/360/600 as the neural lookback for now.\
+# The neural block should learn local path shape, not heavy long-memory dynamics.\
+\
+\
+# ----------------------------\
+# 7.3 Model structure option A (preferred): Tiny GRU\
+# ----------------------------\
+# Use a very small GRU:\
+#   - 1 layer only\
+#   - hidden size = 8 or 16\
+#   - no attention\
+#   - no transformer\
+#   - no multi-layer recurrent stack\
+#   - no cross-day hidden carry\
+#   - each sample/window encoded independently\
+#\
+# Suggested structure:\
+#\
+#   E_seq -> GRU(hidden=8) -> last hidden state h_E\
+#   sector_seq -> GRU(hidden=8) -> last hidden state h_S\
+#   concat(h_E, h_S) -> Linear -> 8-d fused embedding\
+#\
+# Output columns:\
+#   seq_emb_1\
+#   seq_emb_2\
+#   seq_emb_3\
+#   seq_emb_4\
+#   seq_emb_5\
+#   seq_emb_6\
+#   seq_emb_7\
+#   seq_emb_8\
+#\
+# These 8 columns are then appended to the manual factor table\
+# and fed into the final LightGBM together with all manual features.\
+\
+\
+# ----------------------------\
+# 7.4 Model structure option B: Tiny 1D CNN\
+# ----------------------------\
+# If GRU training is unstable, replace with a tiny temporal CNN:\
+#   - 1 or 2 Conv1D layers\
+#   - small channels\
+#   - kernel size 3 or 5\
+#   - global average pooling\
+#   - linear head to 8-d embedding\
+#\
+# Again, only output:\
+#   seq_emb_1 ... seq_emb_8\
+#\
+# Use this as a drop-in alternative to tiny GRU if needed.\
+\
+\
+# ----------------------------\
+# 7.5 Training protocol for tiny sequence model\
+# ----------------------------\
+# IMPORTANT:\
+#   Do NOT jointly train sequence model and LightGBM end-to-end.\
+#   Use a 2-stage pipeline.\
+#\
+# Stage 1:\
+#   Train tiny sequence model to predict the same target:\
+#       future 5-minute return of E\
+#\
+# Stage 2:\
+#   Freeze sequence model.\
+#   Run inference on every sample to generate:\
+#       seq_emb_1 ... seq_emb_8\
+#\
+# Stage 3:\
+#   Concatenate:\
+#       [all manual features + seq_emb_1...seq_emb_8]\
+#   and train final LightGBM.\
+#\
+# This keeps the system stable and avoids turning the whole pipeline into a high-variance deep model.\
+\
+\
+# ============================================================\
+# PART 8. IMPLEMENTATION PRIORITY\
+# ============================================================\
+# Priority 1:\
+#   Extend the manual factor set so that horizons match the 5-minute target.\
+#   This is the main upgrade and should be done first.\
+#\
+# Priority 2:\
+#   Add persistence / slope / regime features.\
+#\
+# Priority 3:\
+#   Add tiny sequence embeddings as extra columns.\
+#\
+# Main production submission should still be:\
+#   manual features + LightGBM\
+#\
+# Tiny sequence is an auxiliary enhancement, not the primary architecture.\
+\
+\
+# ============================================================\
+# PART 9. FINAL DELIVERABLES TO PRODUCE\
+# ============================================================\
+# Please implement and compare at least these versions:\
+#\
+#   model_v1_baseline\
+#       = original full_v1 features + LightGBM\
+#\
+#   model_v2_long_horizon\
+#       = original full_v1 + all long-horizon extensions up to 600 bars + LightGBM\
+#\
+#   model_v3_long_horizon_plus_regime\
+#       = model_v2 + slope/persistence/regime/catch-up extensions + LightGBM\
+#\
+#   model_v4_long_horizon_plus_seqemb\
+#       = model_v3 + tiny sequence embedding columns + LightGBM\
+#\
+# Compare all versions under the same train/validation split and report:\
+#   - IC / rank IC if available\
+#   - regression loss if used\
+#   - backtest-like directional stats if available\
+#   - feature importance for manual model\
+#   - incremental gain from seq_emb columns\
+#\
+# The key thesis to test is:\
+#   the original manual features were too short-horizon relative to the 5-minute target,\
+#   so expanding manual temporal coverage and adding a tiny local path encoder\
+#   should improve signal alignment and robustness.\
+# ============================================================}

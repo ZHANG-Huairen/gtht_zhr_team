@@ -1,0 +1,5 @@
+component,input_dim,hidden_or_output_dim
+stock_gru,44,64
+sector_gru,31,64
+gate_fc,128,64
+fusion_fc,64,32

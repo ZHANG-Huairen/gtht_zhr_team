@@ -1,0 +1,17 @@
+{
+  "experiment": "full_v1",
+  "full_period_ic": 0.11533355383366246,
+  "mean_daily_ic": 0.1567803379015767,
+  "daily_ic_std": 0.08802845307792725,
+  "ic_ir": 1.7810188912758331,
+  "pseudo_backtest": {
+    "trade_count": 150,
+    "avg_long_return": 0.001986715728227848,
+    "avg_short_return": -0.0007575506264788731,
+    "hit_ratio": 0.54,
+    "cumulative_pnl": 0.10316444805000004,
+    "max_drawdown": -0.0937044119,
+    "upper_quantile": 0.9,
+    "lower_quantile": 0.1
+  }
+}

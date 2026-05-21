@@ -1,0 +1,17 @@
+{
+  "experiment": "dual_stream_gru_lgbm",
+  "full_period_ic": 0.09914340387592739,
+  "mean_daily_ic": 0.12161094312875347,
+  "daily_ic_std": 0.06964857942791866,
+  "ic_ir": 1.7460649467317875,
+  "pseudo_backtest": {
+    "trade_count": 180,
+    "avg_long_return": 0.003169725005,
+    "avg_short_return": 0.0009463575072000001,
+    "hit_ratio": 0.5888888888888889,
+    "cumulative_pnl": 0.3482137511200001,
+    "max_drawdown": -0.08439077210000001,
+    "upper_quantile": 0.9,
+    "lower_quantile": 0.1
+  }
+}

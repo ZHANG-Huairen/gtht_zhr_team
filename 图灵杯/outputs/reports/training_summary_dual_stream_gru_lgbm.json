@@ -1,0 +1,11 @@
+{
+  "experiment": "dual_stream_gru_lgbm",
+  "mean_ic": 0.12161094300639123,
+  "std_ic": 0.06964857970502984,
+  "oof_ic": 0.09914340370201405,
+  "feature_count": 212,
+  "manual_feature_count": 203,
+  "latent_feature_count": 9,
+  "latent_mean_valid_ic": 0.09666362054718987,
+  "rows": 138005
+}

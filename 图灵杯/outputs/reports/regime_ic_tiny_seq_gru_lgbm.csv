@@ -1,0 +1,9 @@
+regime,group,samples,ic
+spread_regime,low_spread,68981,0.14627286565552167
+spread_regime,high_spread,69024,0.08021738420801607
+vol_regime,low_vol,69000,0.14512322678195172
+vol_regime,high_vol,69005,0.0963983982918572
+consensus_regime,weak_consensus,69002,0.07411906335481558
+consensus_regime,strong_consensus,69003,0.13500891885874203
+liquidity_regime,high_liquidity,68965,0.10382489859524377
+liquidity_regime,low_liquidity,69040,0.10871914271139654

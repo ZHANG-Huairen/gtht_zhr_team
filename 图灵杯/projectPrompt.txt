@@ -1,0 +1,854 @@
+{\rtf1\ansi\ansicpg936\cocoartf2868
+\cocoatextscaling0\cocoaplatform0{\fonttbl\f0\fswiss\fcharset0 Helvetica;}
+{\colortbl;\red255\green255\blue255;}
+{\*\expandedcolortbl;;}
+\paperw11900\paperh16840\margl1440\margr1440\vieww11520\viewh8400\viewkind0
+\pard\tx720\tx1440\tx2160\tx2880\tx3600\tx4320\tx5040\tx5760\tx6480\tx7200\tx7920\tx8640\pardirnatural\partightenfactor0
+
+\f0\fs24 \cf0 PROJECT SPEC\
+Task: Predict E stock's future 5-minute return from 500ms L2/order/trade data of stocks A/B/C/D/E\
+\
+==================================================\
+1. COMPETITION UNDERSTANDING\
+==================================================\
+\
+Input:\
+- 5 stocks: A, B, C, D, E\
+- same concept/style sector\
+- 500ms sampled tick/snapshot style data\
+- 33 columns per stock\
+- data types include:\
+  1) order book snapshot\
+  2) order flow\
+  3) trade flow\
+\
+Target:\
+- predict E's Return5min\
+\
+Evaluation:\
+- average IC (Pearson correlation) between predicted return and true Return5min\
+- this is NOT a strategy PnL competition\
+- so the core objective is:\
+  maximize time-split validation IC\
+- backtest is diagnostic only\
+\
+Main framework:\
+- Alpha stream = stock E\'92s own microstructure\
+- Beta stream = A/B/C/D sector/peer effect\
+- Fusion = explicit interaction between alpha and beta\
+- Final model = LightGBM regressor\
+- Optional V2 = tiny NN as feature extractor only, not main path\
+\
+==================================================\
+2. FILE DESIGN\
+==================================================\
+\
+Required scripts:\
+\
+1) factor_model.py\
+   Responsibilities:\
+   - load / clean / align all stock data\
+   - build alpha-stream factors on E\
+   - build beta-stream factors on A/B/C/D\
+   - build fusion features\
+   - train LightGBM\
+   - save OOF preds / test preds / feature importance / model artifacts\
+\
+2) backtest.py\
+   Responsibilities:\
+   - evaluate IC and stability\
+   - diagnostic grouping analysis\
+   - simple pseudo-backtest for signal sanity check\
+   - save reports\
+\
+Recommended folders:\
+\
+project/\
+  data/\
+    A.csv\
+    B.csv\
+    C.csv\
+    D.csv\
+    E.csv\
+  outputs/\
+    features/\
+    models/\
+    preds/\
+    reports/\
+  factor_model.py\
+  backtest.py\
+  README.txt\
+\
+==================================================\
+3. ENGINEERING RULES\
+==================================================\
+\
+- all stock files have same schema as A.csv\
+- current known typo in raw header:\
+    BidVolum5 -> BidVolume5\
+    AskVolum5 -> AskVolume5\
+- always trust actual CSV header first\
+- sort by Time\
+- never random split\
+- never use future data in feature construction\
+- rolling windows must be backward-looking only\
+- do not center rolling window\
+- target is only E_Return5min\
+- optimize for validation IC, not just regression loss\
+\
+Important:\
+Do NOT let feature count explode blindly.\
+First build a strong V1 with compact factor set.\
+Then expand.\
+\
+==================================================\
+4. factor_model.py : FUNCTION-LEVEL OUTLINE\
+==================================================\
+\
+------------------------------------------\
+4.1 Configuration block\
+------------------------------------------\
+\
+Functions:\
+- get_config()\
+- get_window_steps()\
+\
+Config should define:\
+- STOCKS = ["A", "B", "C", "D", "E"]\
+- TARGET_STOCK = "E"\
+- PEERS = ["A", "B", "C", "D"]\
+- HORIZON_STEPS = 600   # 5 min under 500ms\
+- WINDOWS = [2, 4, 10, 20, 60, 120, 240, 600]\
+  mapping:\
+    2   = 1s\
+    4   = 2s\
+    10  = 5s\
+    20  = 10s\
+    60  = 30s\
+    120 = 1min\
+    240 = 2min\
+    600 = 5min\
+\
+Model config:\
+- objective = huber or l2\
+- learning_rate = 0.03~0.05\
+- num_leaves = 16~32\
+- max_depth = 4~6\
+- regularization on\
+- early stopping should monitor IC\
+\
+------------------------------------------\
+4.2 Data loading block\
+------------------------------------------\
+\
+Functions:\
+- load_single_stock(path, stock_name)\
+- standardize_columns(df)\
+- validate_columns(df)\
+- add_stock_prefix(df, stock_name)\
+- align_stocks_on_time(stock_dict)\
+\
+Expected output:\
+- one aligned dataframe indexed by Time\
+- columns look like:\
+    A_BidPrice1, A_BidVolume1, ...\
+    B_...\
+    ...\
+    E_LastPrice, E_Return5min\
+\
+Notes:\
+- if there are multiple day files later, wrap another loader:\
+  - load_multi_day_stock()\
+  - add_day_id()\
+- if day_id can be inferred, keep it explicitly for CV\
+\
+------------------------------------------\
+4.3 Base preprocessing block\
+------------------------------------------\
+\
+Functions:\
+- compute_basic_book_fields(df, prefix)\
+- compute_basic_flow_fields(df, prefix)\
+\
+For each stock compute:\
+- MidPrice = (BidPrice1 + AskPrice1) / 2\
+- Spread1 = AskPrice1 - BidPrice1\
+- RelativeSpread1 = Spread1 / MidPrice\
+- BidDepth1 = BidVolume1\
+- AskDepth1 = AskVolume1\
+- BidDepth3 = sum(BidVolume1..3)\
+- AskDepth3 = sum(AskVolume1..3)\
+- BidDepth5 = sum(BidVolume1..5)\
+- AskDepth5 = sum(AskVolume1..5)\
+- TotalOrderNum = OrderBuyNum + OrderSellNum\
+- TotalOrderVolume = OrderBuyVolume + OrderSellVolume\
+- TotalTradeNum = TradeBuyNum + TradeSellNum\
+- TotalTradeVolume = TradeBuyVolume + TradeSellVolume\
+- TotalTradeAmount = TradeBuyAmount + TradeSellAmount\
+- VWAP_buy_proxy = TradeBuyAmount / max(TradeBuyVolume, eps)\
+- VWAP_sell_proxy = TradeSellAmount / max(TradeSellVolume, eps)\
+\
+==================================================\
+5. FACTOR BRAINSTORM\
+==================================================\
+\
+This section is the core.\
+\
+We divide factors into:\
+- Alpha factors: E itself\
+- Beta factors: A/B/C/D peer/sector effect\
+- Fusion factors: alpha-beta interaction\
+\
+------------------------------------------\
+5.1 Alpha factors (E only)\
+------------------------------------------\
+\
+Goal:\
+Describe E\'92s own microstructure state.\
+\
+========================\
+A. Book / snapshot factors\
+========================\
+\
+Functions:\
+- build_e_book_features(df)\
+- build_orderbook_shape_features(df)\
+\
+Candidate factors:\
+\
+1) best quote / spread\
+- E_mid\
+- E_spread1\
+- E_rel_spread1\
+- E_last_minus_mid\
+- E_last_over_mid\
+\
+2) multi-level depth\
+- E_bid_depth1, E_ask_depth1\
+- E_bid_depth3, E_ask_depth3\
+- E_bid_depth5, E_ask_depth5\
+- E_depth_ratio_1 = bid_depth1 / ask_depth1\
+- E_depth_ratio_5 = bid_depth5 / ask_depth5\
+- E_depth_imbalance_1 = (bid1 - ask1) / (bid1 + ask1)\
+- E_depth_imbalance_3\
+- E_depth_imbalance_5\
+\
+3) queue imbalance / OBI\
+- E_obi_l1\
+- E_obi_l3\
+- E_obi_l5\
+\
+4) book slope / convexity / shape\
+- E_bid_slope\
+- E_ask_slope\
+- E_book_slope_diff\
+- E_near_far_depth_ratio_bid\
+- E_near_far_depth_ratio_ask\
+- E_book_convexity_proxy\
+\
+5) level price gap features\
+- E_bid_gap12 = BidPrice1 - BidPrice2\
+- E_bid_gap23\
+- E_ask_gap12 = AskPrice2 - AskPrice1\
+- E_ask_gap23\
+- E_inside_gap_asymmetry = ask_gap12 - bid_gap12\
+\
+6) microprice / fair-price proxy\
+- E_microprice\
+- E_micro_minus_mid\
+- E_micro_minus_last\
+\
+Interpretation:\
+These capture how \'93tight / imbalanced / pressurized\'94 E\'92s order book is.\
+\
+========================\
+B. Order flow factors\
+========================\
+\
+Functions:\
+- build_e_order_features(df)\
+\
+Candidate factors:\
+\
+1) raw order stats\
+- E_order_buy_num\
+- E_order_sell_num\
+- E_order_buy_vol\
+- E_order_sell_vol\
+\
+2) order imbalance\
+- E_order_num_imb = (buy_num - sell_num) / total_num\
+- E_order_vol_imb = (buy_vol - sell_vol) / total_vol\
+- E_order_buy_ratio_num\
+- E_order_buy_ratio_vol\
+\
+3) order intensity\
+- E_order_num_per_depth\
+- E_order_vol_per_depth\
+- E_order_num_per_spread\
+- E_order_vol_per_spread\
+\
+4) order aggressiveness proxies\
+- E_order_buy_vol / E_ask_depth1\
+- E_order_sell_vol / E_bid_depth1\
+- E_order_flow_pressure\
+\
+Interpretation:\
+These approximate latent submission pressure.\
+\
+========================\
+C. Trade flow factors\
+========================\
+\
+Functions:\
+- build_e_trade_features(df)\
+\
+Candidate factors:\
+\
+1) raw trade stats\
+- E_trade_buy_num\
+- E_trade_sell_num\
+- E_trade_buy_vol\
+- E_trade_sell_vol\
+- E_trade_buy_amt\
+- E_trade_sell_amt\
+\
+2) trade imbalance\
+- E_trade_num_imb\
+- E_trade_vol_imb\
+- E_trade_amt_imb\
+\
+3) aggressiveness / executed pressure\
+- E_active_buy_ratio\
+- E_active_sell_ratio\
+- E_trade_pressure = (buy_amt - sell_amt) / total_amt\
+- E_signed_flow_proxy\
+\
+4) price-quality proxies\
+- E_buy_vwap_proxy\
+- E_sell_vwap_proxy\
+- E_buy_vwap_minus_mid\
+- E_sell_vwap_minus_mid\
+- E_exec_slippage_proxy\
+\
+Interpretation:\
+These capture what actually got executed, which is often more informative than resting book alone.\
+\
+========================\
+D. Price / return / realized state\
+========================\
+\
+Functions:\
+- build_e_return_features(df, windows)\
+- build_e_volatility_features(df, windows)\
+\
+Candidate factors:\
+\
+1) short-horizon returns\
+For each w in WINDOWS:\
+- E_ret_mid_w\
+- E_ret_last_w\
+- E_logret_mid_w\
+\
+2) realized volatility\
+For each w:\
+- E_rv_w\
+- E_absret_mean_w\
+- E_absret_sum_w\
+- E_return_std_w\
+\
+3) trend / reversal\
+For each w:\
+- E_trend_strength_w = return / (vol + eps)\
+- E_reversal_1_vs_10\
+- E_reversal_10_vs_60\
+- E_short_minus_long_ret\
+\
+4) price position in local range\
+For each w:\
+- E_loc_in_range_w = (last - rolling_min) / (rolling_max - rolling_min)\
+- E_drawup_w\
+- E_drawdown_w\
+\
+Interpretation:\
+This tells the model whether current microstructure is occurring in trend, reversal, or noisy mean-reverting conditions.\
+\
+========================\
+E. Rolling-state features on microstructure\
+========================\
+\
+Functions:\
+- build_e_rolling_state_features(df, windows)\
+\
+For each major alpha factor (spread, OBI, order imbalance, trade imbalance, micro-mid deviation):\
+compute rolling:\
+- mean\
+- std\
+- zscore\
+- delta\
+- rank / percentile in rolling window\
+- sign persistence\
+- positive ratio in window\
+\
+Example:\
+- E_spread1_mean_20\
+- E_spread1_z_120\
+- E_obi_l1_mean_10\
+- E_obi_l1_std_60\
+- E_trade_vol_imb_z_20\
+- E_micro_minus_mid_delta_4\
+- E_order_flow_pressure_persist_20\
+\
+Interpretation:\
+Static factor values are weak.\
+State-of-factor is often much stronger.\
+\
+------------------------------------------\
+5.2 Beta factors (A/B/C/D)\
+------------------------------------------\
+\
+Goal:\
+Encode the \'93board/sector effect\'94.\
+\
+We should not just throw A/B/C/D raw columns directly.\
+We should convert them into peer features + sector aggregates.\
+\
+========================\
+A. Per-peer reduced features\
+========================\
+\
+Functions:\
+- build_peer_core_features(df, peer, windows)\
+\
+For each peer in A/B/C/D, compute a reduced but strong set:\
+\
+1) peer short returns\
+- peer_ret_mid_w\
+- peer_ret_last_w\
+\
+2) peer depth imbalance\
+- peer_obi_l1\
+- peer_obi_l5\
+\
+3) peer spread\
+- peer_spread1\
+- peer_rel_spread1\
+\
+4) peer order imbalance\
+- peer_order_num_imb\
+- peer_order_vol_imb\
+\
+5) peer trade imbalance\
+- peer_trade_vol_imb\
+- peer_trade_amt_imb\
+\
+6) peer realized vol\
+- peer_rv_w\
+\
+This is enough for V1.\
+\
+========================\
+B. Sector aggregate features\
+========================\
+\
+Functions:\
+- build_sector_aggregate_features(df, peers, windows)\
+\
+Candidate factors:\
+\
+1) sector mean\
+- sector_mean_ret_w\
+- sector_mean_obi_l1\
+- sector_mean_obi_l5\
+- sector_mean_spread\
+- sector_mean_trade_imb\
+- sector_mean_order_imb\
+- sector_mean_rv\
+\
+2) sector median\
+- sector_median_ret_w\
+- sector_median_trade_imb\
+- sector_median_obi\
+\
+3) sector dispersion\
+- sector_std_ret_w\
+- sector_std_obi\
+- sector_std_trade_imb\
+- sector_range_ret\
+- sector_range_spread\
+\
+4) sector breadth\
+- sector_pos_ret_ratio_w\
+- sector_neg_ret_ratio_w\
+- sector_buy_pressure_ratio\
+- sector_bid_dominance_ratio\
+\
+5) sector strong/weak regime\
+- sector_is_consensus_up\
+- sector_is_consensus_down\
+- sector_is_high_dispersion\
+- sector_is_high_vol\
+\
+Interpretation:\
+This is the practical replacement for \'93sector encoder\'94.\
+\
+========================\
+C. Lead-lag / sector timing factors\
+========================\
+\
+Functions:\
+- build_sector_lead_lag_features(df, peers, windows)\
+\
+Candidate factors:\
+\
+1) lagged sector moves\
+- sector_ret_lag1_w\
+- sector_ret_lag2_w\
+- sector_trade_imb_lag1\
+- sector_order_imb_lag1\
+\
+2) fastest peer / leader features\
+- leader_peer_ret_w = max(peer_ret_w)\
+- laggard_peer_ret_w = min(peer_ret_w)\
+- leader_minus_laggard_w\
+- peer_max_buy_pressure\
+- peer_min_buy_pressure\
+\
+3) sector shock features\
+- sector_jump_proxy\
+- sector_flow_shock\
+- sector_book_stress\
+\
+Interpretation:\
+E may react with delay to peer shocks.\
+\
+------------------------------------------\
+5.3 Relative-value / cross-sectional factors\
+------------------------------------------\
+\
+Goal:\
+Measure how E deviates from its peers.\
+\
+This part is extremely important.\
+\
+Functions:\
+- build_relative_value_features(df, windows)\
+\
+Candidate factors:\
+\
+1) E vs sector mean\
+- E_minus_sector_ret_w\
+- E_minus_sector_obi\
+- E_minus_sector_trade_imb\
+- E_minus_sector_order_imb\
+- E_minus_sector_spread\
+- E_minus_sector_rv\
+\
+2) normalized deviation\
+- E_rel_ret_z_vs_sector\
+- E_rel_obi_z_vs_sector\
+- E_rel_trade_imb_z_vs_sector\
+\
+3) ranking features\
+- E_rank_ret_among_5\
+- E_rank_obi_among_5\
+- E_rank_trade_imb_among_5\
+- E_rank_spread_among_5\
+\
+4) peer-pair spreads\
+- E_minus_A_ret_w\
+- E_minus_B_ret_w\
+- E_minus_C_ret_w\
+- E_minus_D_ret_w\
+- E_minus_A_obi\
+- ...\
+Use only selected ones in V1, not too many.\
+\
+Interpretation:\
+This part best captures \'93board effect + E relative mispricing\'94.\
+\
+------------------------------------------\
+5.4 Fusion features\
+------------------------------------------\
+\
+Goal:\
+Approximate your screenshot\'92s \'93gated fusion mechanism\'94.\
+\
+Functions:\
+- build_fusion_features(df)\
+\
+Instead of real neural gate, construct explicit interactions:\
+\
+1) multiplication interactions\
+- E_obi_l1 * sector_mean_ret_10\
+- E_trade_pressure * sector_buy_pressure_ratio\
+- E_rel_spread1 * sector_std_ret_20\
+- E_micro_minus_mid * sector_mean_trade_imb\
+\
+2) difference interactions\
+- E_trade_imb - sector_mean_trade_imb\
+- E_order_imb - sector_mean_order_imb\
+- E_obi_l1 - sector_mean_obi_l1\
+\
+3) ratio interactions\
+- E_trade_imb / (sector_mean_trade_imb + eps)\
+- E_spread / (sector_mean_spread + eps)\
+\
+4) conditional/regime flags\
+- high_sector_consensus_flag\
+- high_sector_dispersion_flag\
+- high_E_spread_flag\
+- high_E_vol_flag\
+- low_liquidity_flag\
+\
+5) gated-style handcrafted logic\
+Examples:\
+- if sector consensus is strong and E lags behind, this may predict catch-up\
+- if sector is weak but E book is very bid-heavy, this may signal resistance / idiosyncratic alpha\
+Encode as:\
+- catchup_signal = sector_mean_ret_10 - E_ret_10\
+- resistance_signal = E_obi_l1 - sector_mean_obi_l1\
+- sector_follow_score = catchup_signal * sector_consensus_strength\
+\
+Interpretation:\
+This is the hand-engineered analogue of your \'93Beta stream + Alpha stream + gate control\'94.\
+\
+==================================================\
+6. FEATURE PRIORITY: WHAT TO BUILD FIRST\
+==================================================\
+\
+Do NOT build everything at once.\
+\
+------------------------------------------\
+V1 CORE FEATURE SET\
+------------------------------------------\
+\
+This should be built first.\
+\
+E alpha core:\
+- E_spread1\
+- E_rel_spread1\
+- E_obi_l1\
+- E_obi_l5\
+- E_micro_minus_mid\
+- E_last_minus_mid\
+- E_order_num_imb\
+- E_order_vol_imb\
+- E_trade_num_imb\
+- E_trade_vol_imb\
+- E_trade_amt_imb\
+- E_ret_last_[2,10,20,60,120]\
+- E_rv_[10,20,60,120]\
+- rolling zscore / mean of:\
+  spread, obi_l1, trade_vol_imb\
+\
+Sector beta core:\
+- sector_mean_ret_[2,10,20,60,120]\
+- sector_std_ret_[10,20,60]\
+- sector_mean_obi_l1\
+- sector_mean_trade_vol_imb\
+- sector_mean_order_vol_imb\
+- sector_buy_pressure_ratio\
+- sector_pos_ret_ratio_[10,20,60]\
+\
+Relative/fusion core:\
+- E_minus_sector_ret_[2,10,20,60]\
+- E_minus_sector_obi\
+- E_minus_sector_trade_imb\
+- E_minus_sector_spread\
+- catchup_signal_[10,20,60]\
+- sector_follow_score_[10,20]\
+- E_obi_l1 * sector_mean_ret_10\
+- E_trade_vol_imb * sector_mean_ret_10\
+- E_micro_minus_mid * sector_mean_trade_imb\
+\
+This is enough for a strong first submission.\
+\
+------------------------------------------\
+V2 EXPANDED FEATURE SET\
+------------------------------------------\
+\
+Add only if V1 is stable.\
+\
+- more level-shape factors\
+- more peer-specific pair spreads\
+- more regime-conditioned factors\
+- more rolling percentile / persistence factors\
+- tiny NN latent factors from E window or sector window\
+\
+==================================================\
+7. MODEL TRAINING DESIGN\
+==================================================\
+\
+Functions:\
+- prepare_train_matrix(df)\
+- build_cv_splits(df)\
+- train_lgbm_fold(X_train, y_train, X_valid, y_valid)\
+- compute_ic(y_true, y_pred)\
+- run_cv_training()\
+\
+Target:\
+- y = E_Return5min\
+\
+Preferred validation:\
+- leave-one-day-out if day_id available\
+- otherwise blocked time split\
+\
+Absolutely no:\
+- random KFold\
+- row shuffle\
+- future leakage\
+\
+Training outputs:\
+- OOF predictions\
+- fold IC\
+- mean IC\
+- std IC\
+- feature importance\
+- saved model per fold\
+\
+Important:\
+Need custom validation routine:\
+- train model\
+- on each eval point compute Pearson IC on validation fold\
+- early stopping / model selection should prioritize IC\
+\
+==================================================\
+8. backtest.py : FUNCTION-LEVEL OUTLINE\
+==================================================\
+\
+Functions:\
+- load_predictions_and_truth()\
+- compute_daily_ic()\
+- compute_time_bucket_ic()\
+- run_signal_diagnostics()\
+- run_pseudo_backtest()\
+- save_report()\
+\
+------------------------------------------\
+8.1 Official-style evaluation\
+------------------------------------------\
+\
+Compute:\
+- full-period IC\
+- daily IC\
+- mean daily IC\
+- IC std\
+- IC IR = mean(IC) / std(IC)\
+\
+This is the main metric.\
+\
+------------------------------------------\
+8.2 Diagnostic stratification\
+------------------------------------------\
+\
+Group IC by:\
+- time of day\
+- high vs low spread regime\
+- high vs low vol regime\
+- strong vs weak sector consensus regime\
+- high vs low liquidity regime\
+\
+This tells us where the model is actually working.\
+\
+------------------------------------------\
+8.3 Simple pseudo-backtest\
+------------------------------------------\
+\
+Not official, only sanity check.\
+\
+Signal:\
+- long if pred > upper quantile\
+- short if pred < lower quantile\
+- flat otherwise\
+\
+Rules:\
+- use non-overlapping decision points if possible\
+- hold for 600 steps (5 min)\
+- no re-entry during holding window\
+\
+Metrics:\
+- average realized return after long signal\
+- average realized return after short signal\
+- hit ratio\
+- cumulative pseudo-PnL\
+- max drawdown\
+- threshold sensitivity\
+\
+==================================================\
+9. OPTIONAL TINY NN EXTENSION\
+==================================================\
+\
+Do NOT start here.\
+Only add after V1 works.\
+\
+Possible script extension:\
+- tiny_encoder.py or embedded module in factor_model.py\
+\
+Possible design:\
+- input window of E\'92s recent [book + flow] features over last 20/60 steps\
+- small MLP / 1D Conv / tiny GRU\
+- output 4~16 latent features\
+- concatenate latent features with handcrafted features\
+- final model still LightGBM\
+\
+Meaning:\
+[Original screenshot]\
+Stock encoder / sector encoder / gated fusion\
+becomes\
+[tiny latent extractor + handcrafted alpha-beta fusion + LightGBM]\
+\
+This preserves the story without risking failure.\
+\
+==================================================\
+10. CODING ORDER\
+==================================================\
+\
+Step 1:\
+Build loader + cleaner + aligner.\
+\
+Step 2:\
+Implement E basic features:\
+- mid / spread / depth / imbalance / order / trade\
+\
+Step 3:\
+Implement rolling features on E.\
+\
+Step 4:\
+Implement peer reduced features for A/B/C/D.\
+\
+Step 5:\
+Implement sector aggregate + relative-value + fusion features.\
+\
+Step 6:\
+Train LightGBM with blocked time CV.\
+Save OOF prediction.\
+Report IC.\
+\
+Step 7:\
+Write backtest.py for:\
+- daily IC\
+- grouped IC\
+- pseudo-backtest\
+\
+Step 8:\
+Only if needed, add tiny NN latent features.\
+\
+==================================================\
+11. PRESENTATION LANGUAGE FOR TEAM\
+==================================================\
+\
+This solution should be described as:\
+\
+"We keep the original dual-stream idea:\
+(1) stock E self microstructure as alpha stream,\
+(2) A/B/C/D board information as beta stream,\
+(3) explicit fusion between self-state and sector-state,\
+and use LightGBM as the nonlinear fusion regressor.\
+Given the very small sample size (5 stocks, 5 days, 500ms data),\
+heavy end-to-end deep learning is unlikely to generalize.\
+Therefore, we convert the neural-stream idea into a deployable\
+microstructure-factor + sector-factor + fusion-factor framework,\
+optimized directly for 5-minute return IC."\
+\
+END}

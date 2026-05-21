@@ -1,0 +1,11 @@
+{
+  "experiment": "tiny_seq_gru_lgbm",
+  "mean_ic": 0.1304903455663093,
+  "std_ic": 0.06366424634905898,
+  "oof_ic": 0.10654866144170284,
+  "feature_count": 212,
+  "manual_feature_count": 203,
+  "seq_feature_count": 9,
+  "seq_mean_valid_ic": 0.05939341031967721,
+  "rows": 138005
+}

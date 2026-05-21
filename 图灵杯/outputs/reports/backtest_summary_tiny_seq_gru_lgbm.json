@@ -1,0 +1,17 @@
+{
+  "experiment": "tiny_seq_gru_lgbm",
+  "full_period_ic": 0.10654866158370334,
+  "mean_daily_ic": 0.13049034545817423,
+  "daily_ic_std": 0.06366424643148312,
+  "ic_ir": 2.0496644941617403,
+  "pseudo_backtest": {
+    "trade_count": 151,
+    "avg_long_return": 0.0019975469695,
+    "avg_short_return": -0.0006891761033802817,
+    "hit_ratio": 0.5562913907284768,
+    "cumulative_pnl": 0.11087225422,
+    "max_drawdown": -0.09943361786000002,
+    "upper_quantile": 0.9,
+    "lower_quantile": 0.1
+  }
+}

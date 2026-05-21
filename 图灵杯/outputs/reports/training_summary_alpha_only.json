@@ -1,0 +1,8 @@
+{
+  "experiment": "alpha_only",
+  "mean_ic": 0.11443379311647055,
+  "std_ic": 0.06592229443965372,
+  "oof_ic": 0.05923076768436083,
+  "feature_count": 44,
+  "rows": 138005
+}

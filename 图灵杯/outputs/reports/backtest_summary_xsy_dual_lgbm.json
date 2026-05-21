@@ -1,0 +1,17 @@
+{
+  "experiment": "xsy_dual_lgbm",
+  "full_period_ic": 0.11641224382727212,
+  "mean_daily_ic": 0.15349023604036188,
+  "daily_ic_std": 0.057269991918025065,
+  "ic_ir": 2.6801162511086827,
+  "pseudo_backtest": {
+    "trade_count": 159,
+    "avg_long_return": 0.002261633750443038,
+    "avg_short_return": 0.0005791656337500002,
+    "hit_ratio": 0.5786163522012578,
+    "cumulative_pnl": 0.22500231698499998,
+    "max_drawdown": -0.149366240835,
+    "upper_quantile": 0.9,
+    "lower_quantile": 0.1
+  }
+}

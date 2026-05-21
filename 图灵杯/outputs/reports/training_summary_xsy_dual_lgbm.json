@@ -1,0 +1,11 @@
+{
+  "experiment": "xsy_dual_lgbm",
+  "mean_ic": 0.15349023495900266,
+  "std_ic": 0.057269990554085756,
+  "oof_ic": 0.11641224387755529,
+  "feature_count": 236,
+  "manual_feature_count": 203,
+  "xsy_latent_feature_count": 33,
+  "xsy_mean_valid_ic": 0.06564914566827762,
+  "rows": 138005
+}
